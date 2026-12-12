@@ -765,16 +765,27 @@ class DimensionTool(SketchTool):
                 return False
             self._move()
             return False  # FreeCAD still preselects what is under the pointer: the picks use it
+        if (obj is self.viewport or obj is self.quarter) and t == QtCore.QEvent.MouseButtonRelease \
+                and event.button() == QtCore.Qt.LeftButton:
+            self._left_release(self._global(event))
+            return True
         return super()._filter(obj, event)
 
     def _left_press(self, event):
         self._press = (self._global(event), False)
 
-    def _left_release(self):
+    def _left_release(self, global_point=None):
         if self._press is None:
             return
         self._press = None
-        pixel = self.view.getCursorPos()
+        if global_point is None:
+            pixel = self.view.getCursorPos()
+        else:
+            # The native cursor may still point at the previous geometry when we
+            # consume this release before the viewport receives it.
+            local = self.viewport.mapFromGlobal(global_point)
+            pixel = (round(local.x() * self.ratio),
+                     self.view.getSize()[1] - 1 - round(local.y() * self.ratio))
         p = self.plane_point(*pixel)
         if p is None:
             return
@@ -998,10 +1009,11 @@ class DimensionTool(SketchTool):
                 and not any(getattr(Gui.Selection.getPreselection(), "SubElementNames", ()))):
             # Native hover can be cleared before the release reaches this filter.
             # Recover a nearby sketch hit without overriding a native model or label hit.
+            pick = element_under(self.sketch, p, self.pixel * 4.0)
+        if pick is not None:
             from .. import selfilter
-            under = element_under(self.sketch, p, self.pixel * 4.0)
-            if under is not None and selfilter.allows(self.sketch, under.name):
-                pick = under
+            if not selfilter.allows(self.sketch, pick.name):
+                return              # a rejected pick must not become a placement click
         if pick is None:
             pick, new_reference = self.pick_model(p, model_pos)
         self.clear_hover()
