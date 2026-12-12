@@ -494,7 +494,6 @@ class Field(QtCore.QObject):
         self.equation = False
         self.suggesting = False     # the unit suggestions list under a number being typed
         self.tick = None            # the grey check mark at the right end while typing
-        self._buttons = None
         if self.edit is not None:
             self.edit.installEventFilter(self)
             if not self.quantity:
@@ -692,14 +691,9 @@ class Field(QtCore.QObject):
             self.tick.setObjectName("SWValueTick")
             self.tick.setToolTip("Take the value")
             self.tick.triggered.connect(self.commit)
+        # Reserve the spin controls throughout editing. Switching to NoButtons
+        # leaves the styled Qt editor blank while the trailing action is visible.
         self.tick.setVisible(on)
-        if hasattr(self.box, "setButtonSymbols"):
-            if on and self._buttons is None:
-                self._buttons = self.box.buttonSymbols()
-                self.box.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-            elif not on and self._buttons is not None:
-                self.box.setButtonSymbols(self._buttons)
-                self._buttons = None
 
     def done_typing(self):
         self.suggesting = False
