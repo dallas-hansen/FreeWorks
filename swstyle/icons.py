@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide import QtCore, QtGui
 
-from . import iconpacks
+from . import iconpacks, tickcache
 
 _pack = iconpacks.selection()
 _ROOT, _DRAWN = iconpacks.roots(_pack)
@@ -1057,7 +1057,10 @@ def object_icon(obj):
     """Selected artwork for a native object's named view-provider icon."""
     kind = getattr(obj, "TypeId", "")
     if kind.startswith(("PartDesign::", "Sketcher::", "Part::", "TechDraw::")):
-        return native_resource(_OBJECT_ICONS.get(kind, kind.replace("::", "_")))
+        # Cache misses for this paint turn too. Native resources can appear when
+        # a workbench loads, so the persistent artwork cache still holds only hits.
+        return tickcache.get(("object_icon", _generation, kind),
+                             lambda: native_resource(_OBJECT_ICONS.get(kind, kind.replace("::", "_"))))
     return None
 
 
