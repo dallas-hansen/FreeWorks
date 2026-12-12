@@ -77,10 +77,13 @@ def write(path, kind, key, value):
     if _is_managed(path, key):
         from . import style
         style.set_user_setting(PREFERENCES + path, kind, key, value)
-        return
-    grp = _param(path)
-    {"Boolean": grp.SetBool, "Integer": grp.SetInt, "Unsigned Long": grp.SetUnsigned,
-     "Float": grp.SetFloat, "String": grp.SetString}[kind](key, value)
+    else:
+        grp = _param(path)
+        {"Boolean": grp.SetBool, "Integer": grp.SetInt, "Unsigned Long": grp.SetUnsigned,
+         "Float": grp.SetFloat, "String": grp.SetString}[kind](key, value)
+    if path == VIEW and key in ("BackgroundColor", "BackgroundColor2", "BackgroundColor3", "BackgroundColor4"):
+        from . import optionsextras
+        optionsextras.queue_background_update()
 
 
 def forget(path, kind, key):
@@ -1550,6 +1553,7 @@ def background_image():
 
 
 def _background_write(choice):
+    from . import optionsextras
     if choice == "image":
         path, _f = QtWidgets.QFileDialog.getOpenFileName(None, "Background image", background_image(),
                                                          "Images (*.png *.jpg *.jpeg *.bmp)")
@@ -1557,25 +1561,16 @@ def _background_write(choice):
             return
         _fw().SetString("BackgroundImage", path)
         _fw().SetBool("BackgroundIsImage", True)
-        try:
-            from . import optionsextras
-            optionsextras.apply_background_image()
-        except Exception as _fw_err:
-            _fw_log("optionspages.py:1141", _fw_err)
-        return
-    _fw().SetBool("BackgroundIsImage", False)
-    try:
-        from . import optionsextras
-        optionsextras.apply_background_image()
-    except Exception as _fw_err:
-        _fw_log("optionspages.py:1148", _fw_err)
-    keys = ("Simple", "Gradient", "RadialGradient", "UseBackgroundColorMid")
-    if choice == "scene":
-        for key in keys:
-            forget(VIEW, "Boolean", key)
-        return
-    for key, on in zip(keys, (choice == "plain", choice == "gradient", False, False)):
-        write(VIEW, "Boolean", key, on)
+    else:
+        _fw().SetBool("BackgroundIsImage", False)
+        keys = ("Simple", "Gradient", "RadialGradient", "UseBackgroundColorMid")
+        if choice == "scene":
+            for key in keys:
+                forget(VIEW, "Boolean", key)
+        else:
+            for key, on in zip(keys, (choice == "plain", choice == "gradient", False, False)):
+                write(VIEW, "Boolean", key, on)
+    optionsextras.queue_background_update()
 
 
 # ---------------------------------------------------------------- read/write helpers

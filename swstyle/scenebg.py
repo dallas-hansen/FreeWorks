@@ -374,10 +374,13 @@ class SceneBackground(QtCore.QObject):
             elif not want and at >= 0:
                 root.removeChild(at)
 
-    def sync(self, *args):
+    def sync(self, views=None):
+        # The theme signal passes its name. An Options update can supply a view list.
         self._mdi_background()
+        if not isinstance(views, list):
+            views = self._views()
         try:
-            self._sync_photo(self._views())
+            self._sync_photo(views)
         except Exception as _fw_err:
             _fw_log("scenebg.py:photo-sync", _fw_err)
         want = wanted()
@@ -395,7 +398,7 @@ class SceneBackground(QtCore.QObject):
             colours = [c for row in grid(theme) for c in row]
             self.material.diffuseColor.setValues(0, len(colours), colours)
             self.theme = theme
-        for view in self._views():
+        for view in views:
             try:
                 root = view.getSceneGraph()
             except Exception:

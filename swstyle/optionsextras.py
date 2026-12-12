@@ -821,25 +821,75 @@ def apply_fixed():
 
 # ---------------------------------------------------------------- background image (Colors page)
 _BG = "FreeWorksBackgroundImage"
+_background_pending = False
+_background_texture = None
 
 
-def apply_background_image(view=None):
-    """System Options > Colors > Background appearance > Image file: the picture behind the model."""
+def queue_background_update():
+    """Apply all Colors page writes together after the dialog finishes saving."""
+    global _background_pending
+    if _background_pending:
+        return
+    _background_pending = True
+    QtCore.QTimer.singleShot(0, _apply_background_update)
+
+
+def _apply_background_update():
+    global _background_pending
+    _background_pending = False
+    from . import scenebg, shell
+    views = scenebg.SceneBackground._views()
+    _safe(apply_background_image, None, views)
+    background = getattr(shell.shell(), "scene_background", None)
+    if background is not None:
+        _safe(background.sync, views)
+    for view in views:
+        try:
+            view.getViewer().getGLWidget().update()
+        except (AttributeError, RuntimeError):
+            _safe(view.redraw)
+
+
+def _image_texture(path):
+    global _background_texture
+    if not path:
+        _background_texture = None
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        _background_texture = None
+        return None
+    key = path, info.st_mtime_ns, info.st_size
+    if _background_texture is None or _background_texture[0] != key:
+        from pivy import coin
+        texture = coin.SoTexture2()
+        _texture_from_file(texture, path)
+        _background_texture = key, texture
+    return _background_texture[1]
+
+
+def apply_background_image(view=None, views=None):
+    """Reconcile the Options image layer without rebuilding an unchanged texture."""
     from pivy import coin
-    path = _p().GetString("BackgroundImage", "")
-    on = _p().GetBool("BackgroundIsImage", False) and os.path.isfile(path)
-    views = [view] if view is not None else []
-    if view is None:
-        for d in App.listDocuments().values():
-            g = Gui.getDocument(d.Name)
-            for v in (g.mdiViewsOfType("Gui::View3DInventor") if g else []):
-                views.append(v)
+    if views is None:
+        from .scenebg import SceneBackground
+        views = [view] if view is not None else SceneBackground._views()
+    path = _p().GetString("BackgroundImage", "") if _p().GetBool("BackgroundIsImage", False) else ""
+    texture = _image_texture(path) if views or not path else None
     for v in views:
         root = v.getSceneGraph()
+        found = False
         for i in range(root.getNumChildren() - 1, -1, -1):
-            if root.getChild(i).getName() == _BG:
+            child = root.getChild(i)
+            if child.getName() != _BG:
+                continue
+            if (not found and texture is not None and child.getNumChildren() > 4
+                    and child.getChild(4).getNodeId() == texture.getNodeId()):
+                found = True
+            else:
                 root.removeChild(i)
-        if not on:
+        if texture is None or found:
             continue
         sep = coin.SoSeparator()
         sep.setName(_BG)
@@ -853,8 +903,6 @@ def apply_background_image(view=None):
         depth.write = False
         light = coin.SoLightModel()
         light.model = coin.SoLightModel.BASE_COLOR
-        tex = coin.SoTexture2()
-        _texture_from_file(tex, path)
         coords = coin.SoCoordinate3()
         w = 1.0
         try:
@@ -867,7 +915,7 @@ def apply_background_image(view=None):
         tc.point.setValues(0, 4, [(0, 0), (1, 0), (1, 1), (0, 1)])
         face = coin.SoFaceSet()
         face.numVertices.setValue(4)
-        for n in (pick, cam, depth, light, tex, coords, tc, face):
+        for n in (pick, cam, depth, light, texture, coords, tc, face):
             sep.addChild(n)
         root.insertChild(sep, 0)
 
@@ -909,7 +957,6 @@ def refresh_options():
             _safe(apply_detailing, doc)
             _safe(apply_plane_display, doc)
             _safe(_feature_dims, doc)
-        _safe(apply_background_image)
         _safe(apply_fixed)
         try:
             from . import optionsextras2
