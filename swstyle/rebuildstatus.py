@@ -102,16 +102,20 @@ class _Observer:
             if not _in_front(doc):
                 self.skipped += 1       # a document in the background (a component an assembly
                 return                  # build loads): no message (0.8 s in the pkg179 profile)
+            elapsed = self._took.get(name)
+            if elapsed is None:
+                elapsed = SLOW if len(doc.Objects) > FEW else 0.0
+            if elapsed < SLOW and not PREVIEW[0]:
+                # The ordinary message would be set and cleared before Qt could paint it.
+                self.skipped += 1
+                return
             bar = _bar()
             if bar is None:
                 return
             text = PREVIEW_TEXT if PREVIEW[0] else rebuild_text()
             bar.showMessage(text)
             self._showing = True
-            first = SLOW if len(doc.Objects) > FEW else 0.0     # never rebuilt yet: slow only when it is big
-            if self._took.get(name, first) < SLOW:
-                self.skipped += 1       # its rebuilds are quick: the message shows, no forced paint
-            elif now - self._last_paint < PAINT_GAP:
+            if elapsed < SLOW or now - self._last_paint < PAINT_GAP:
                 self.skipped += 1       # a page open recomputes twice: paint once
             elif _safe_to_paint(doc, bar):
                 bar.repaint()           # painted now: no events run during the rebuild
