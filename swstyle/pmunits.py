@@ -69,7 +69,7 @@ def _spin_for(obj):
 
 
 def _is_length_field(spin):
-    if spin is None or not spin.isVisible():
+    if spin is None or not spin.isVisible() or spin.property("swstyle_values"):
         return False
 
     parent = spin

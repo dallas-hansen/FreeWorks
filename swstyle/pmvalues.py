@@ -603,7 +603,10 @@ class Field(QtCore.QObject):
     def _typing(self, text):
         if self.edit is None or self.equation or text.lstrip().startswith("="):
             return
-        self._show_tick(True)
+        # FreeCAD owns the quantity editor's expression label, button geometry and
+        # margins. Keep them stable while its native editor processes the keystroke.
+        if not self.quantity:
+            self._show_tick(True)
         raw = text
         if not self.quantity:
             for cut in (self.box.suffix(), ):
@@ -674,7 +677,7 @@ class Field(QtCore.QObject):
         self.hide_list()
 
     def _show_tick(self, on):
-        if self.edit is None:
+        if self.quantity or self.edit is None or (not on and self.tick is None):
             return
         if self.tick is None:
             pix = QtGui.QPixmap(14, 14)
@@ -690,14 +693,6 @@ class Field(QtCore.QObject):
             self.tick.setToolTip("Take the value")
             self.tick.triggered.connect(self.commit)
         self.tick.setVisible(on)
-        # FreeCAD's fx label sits over the right end of a quantity box: the check mark takes its place
-        for label in self.edit.findChildren(QtWidgets.QLabel):
-            if on and label.isVisible():
-                label.setProperty("swHiddenForTick", True)
-                label.hide()
-            elif not on and label.property("swHiddenForTick"):
-                label.setProperty("swHiddenForTick", False)
-                label.show()
         if hasattr(self.box, "setButtonSymbols"):
             if on and self._buttons is None:
                 self._buttons = self.box.buttonSymbols()

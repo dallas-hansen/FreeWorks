@@ -1389,51 +1389,6 @@ def _top_chevrons(view):
 
 
 
-UNIT_GAP = "swlayout_unitgap"
-_UNIT_TEXT = __import__("re").compile(r"^(\s*[-+]?[0-9][0-9.,'eE+-]*) ((?:mm|cm|m|in|ft|µm|um|nm|mil|thou|°|deg|rad|gon|kg|g|N|s)(?:\^\d)?)$")
-
-
-def _close_unit(edit):
-    """SolidWorks writes a value with its unit: 10.00mm, 45.00°. FreeCAD's quantity fields put a space
-    between; it goes on display only (the field reads the text the same with or without it). The text
-    is set with the field's signals held, so the value, the preview and the undo list see nothing."""
-    if not _alive(edit) or edit.property("swtyping"):
-        return
-    text = edit.text()
-    m = _UNIT_TEXT.match(text)
-    if not m:
-        return
-    new = m.group(1) + m.group(2)
-    cut = len(m.group(1))
-    pos, start, length = edit.cursorPosition(), edit.selectionStart(), len(edit.selectedText())
-    shift = lambda i: i - 1 if i > cut else i
-    old = edit.blockSignals(True)
-    try:
-        edit.setText(new)
-        if start >= 0 and length:
-            edit.setSelection(shift(start), shift(start + length) - shift(start))
-        else:
-            edit.setCursorPosition(shift(pos))
-    finally:
-        edit.blockSignals(old)
-
-
-def _unit_gaps(view):
-    for spin in view.findChildren(QtWidgets.QAbstractSpinBox):
-        if spin.property(UNIT_GAP) or not spin.inherits("Gui::QuantitySpinBox"):
-            continue
-        edit = spin.findChild(QtWidgets.QLineEdit)
-        if edit is None:
-            continue
-        spin.setProperty(UNIT_GAP, True)
-        # the user's own typing is left as typed until the field takes it
-        edit.textEdited.connect(lambda *a, e=edit: e.setProperty("swtyping", True))
-        spin.editingFinished.connect(lambda e=edit: (_alive(e) and e.setProperty("swtyping", False),
-                                                     QtCore.QTimer.singleShot(0, lambda: _close_unit(e))))
-        edit.textChanged.connect(lambda *a, e=edit: QtCore.QTimer.singleShot(0, lambda: _close_unit(e)))
-        _close_unit(edit)
-
-
 def install(view):
     if view is None:
         return
@@ -1452,7 +1407,7 @@ def install(view):
     _group_boxes(view, title)
     _loft_order(view, title)
     _sweep_order(view, title)
-    for step in (_align_titles, _check_column, _top_chevrons, _unit_gaps):
+    for step in (_align_titles, _check_column, _top_chevrons):
         try:
             try:
                 step(view)

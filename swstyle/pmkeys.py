@@ -706,10 +706,13 @@ class WheelGuard(QtCore.QObject):
             edit = box.lineEdit()
             if edit is not None:
                 box.setProperty("fw_deg_text", True)
-                edit.textEdited.connect(lambda *_a, b=box: _typing(b, True))
-                edit.editingFinished.connect(lambda b=box: (_typing(b, False), QtCore.QTimer.singleShot(0, lambda: _deg_text(b))))
-                edit.textChanged.connect(lambda *_a, b=box: QtCore.QTimer.singleShot(0, lambda: _deg_text(b)))
-            _deg_text(box)
+                formatter = QtCore.QTimer(box)
+                formatter.setSingleShot(True)
+                formatter.timeout.connect(lambda: _deg_text(box))
+                edit.textEdited.connect(lambda *_: _typing(box, True))
+                box.editingFinished.connect(lambda: _finish_quantity(box, formatter))
+                edit.textChanged.connect(lambda *_: formatter.start(0) if not formatter.isActive() else None)
+                _deg_text(box)
 
     def eventFilter(self, watched, event):
         try:
@@ -725,7 +728,6 @@ class WheelGuard(QtCore.QObject):
                 return False
             if kind == QtCore.QEvent.FocusOut and watched.property("fw_deg_text"):
                 _typing(watched, False)
-                QtCore.QTimer.singleShot(0, lambda b=watched: _deg_text(b))
                 return False
             if kind != QtCore.QEvent.Wheel:
                 return False
@@ -788,6 +790,15 @@ def _wrap_suffix():
             _fw_log("pmkeys.py:suffix", _fw_err)
 
 
+_UNIT_TEXT = __import__("re").compile(r"^(\s*[-+]?[0-9][0-9.,'eE+-]*) ((?:mm|cm|m|in|ft|µm|um|nm|mil|thou|°|deg|rad|gon|kg|g|N|s)(?:\^\d)?)$")
+
+
+def _finish_quantity(box, formatter):
+    _typing(box, False)
+    if not formatter.isActive():
+        formatter.start(0)
+
+
 def _deg_text(box):
     """A FreeCAD quantity box in a PM shows "360.00deg" rather than "360.00°" while it is not being typed in."""
     try:
@@ -805,9 +816,13 @@ def _deg_text(box):
                     break
         else:
             spelled = text.replace(" °", "deg").replace("°", "deg")
-            for unit in (" mm", " in"):          # some FreeCAD unit schemas write "40.00 mm": SolidWorks writes 40.00mm
-                if spelled.endswith(unit):
-                    spelled = spelled[:-len(unit)] + unit.strip()
+            match = _UNIT_TEXT.fullmatch(spelled)
+            if match:
+                spelled = match.group(1) + match.group(2)
+            else:
+                for unit in (" mm", " in"):
+                    if spelled.endswith(unit):
+                        spelled = spelled[:-len(unit)] + unit.strip()
         if spelled != text:
             whole = edit.hasSelectedText() and edit.selectedText() == text
             picked = edit.selectedText() if edit.hasSelectedText() else ""
