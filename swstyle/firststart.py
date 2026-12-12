@@ -94,17 +94,27 @@ def _scan():
             App.Console.PrintLog("FreeCAD: Start page theme row: %s\n" % error)
 
 
+def _schedule_scan(*args):
+    if _timer is not None and not _timer.isActive():
+        _timer.start(0)
+
+
+def _theme_row_event(widget, _event):
+    if isinstance(widget, QtWidgets.QWidget) and widget.objectName() == WIDGET:
+        _schedule_scan()
+    return False
+
+
 def install():
-    """Watches for the Start page's theme row (it can be opened again at any time)."""
+    """Update the Start page when its theme row appears or changes."""
     global _timer
     if _timer is not None:
         return
-    _timer = QtCore.QTimer()
-    _timer.setInterval(700)
+    from . import pmevents
+    _timer = QtCore.QTimer(Gui.getMainWindow())
+    _timer.setSingleShot(True)
     _timer.timeout.connect(_scan)
-    _timer.start()
-    try:
-        from . import ticks as _ticks
-        _ticks.slow_when_idle(_timer)
-    except Exception as _fw_err:
-        __import__("FreeCAD").Console.PrintLog("FreeCAD ticks: %s\n" % _fw_err)
+    pmevents.hook("firststart-theme", (QtCore.QEvent.Show, QtCore.QEvent.LanguageChange,
+                                      QtCore.QEvent.ChildAdded), _theme_row_event)
+    style.signals.theme_changed.connect(_schedule_scan)
+    _schedule_scan()
