@@ -1169,19 +1169,25 @@ def _surface(obj):
 _OPEN_DONE = {}     # (doc, obj) -> (shape key, line colour, open colour) last coloured
 
 
-def apply_open_edges(doc):
+def apply_open_edges(doc, objects=None, surfaces=None):
     """Colours or restores open edges on doc's surface bodies. The objects coloured."""
     if not App.GuiUp or doc is None:
         return []
     on = bool(_kept("Display", "Show open edges of surfaces in different color", True))
     done = []
     from . import importdiag
-    for obj in doc.Objects:
+    for obj in doc.Objects if objects is None else objects:
         key = (doc.Name, obj.Name)
+        surface = _surface(obj) if surfaces is not None else None
+        if surfaces is not None:
+            if surface or obj.TypeId in ("App::Link", "App::LinkElement") or "AssemblyLink" in obj.TypeId:
+                surfaces.add(obj.Name)
+            else:
+                surfaces.discard(obj.Name)
         vo = getattr(obj, "ViewObject", None)
         if vo is None or "LineColorArray" not in vo.PropertiesList:
             continue
-        if not on or not _surface(obj):
+        if not on or not (_surface(obj) if surface is None else surface):
             if key in _edge_colors:
                 _OPEN_DONE.pop(key, None)
                 try:
@@ -1375,6 +1381,8 @@ def _safe_through(tick=False):
 class _Watch:
     def __init__(self):
         self._edge_docs = {}
+        self._edge_dirty = {}
+        self._surfaces = {}
         self._edge_timer = QtCore.QTimer()
         self._edge_timer.setSingleShot(True)
         self._edge_timer.timeout.connect(self._refresh_edges)
@@ -1384,13 +1392,71 @@ class _Watch:
         if not self._edge_timer.isActive():
             self._edge_timer.start(0)
 
+    slotCreatedDocument = slotRecomputedDocument
+
+    def slotChangedObject(self, obj, prop):
+        if prop == "Shape":
+            self.slotRecomputedObject(obj)
+
+    def slotRecomputedObject(self, obj):
+        name = obj.Document.Name
+        if name in self._surfaces:
+            self._edge_dirty.setdefault(name, set()).add(obj.Name)
+
+    def slotCreatedObject(self, obj):
+        self.slotRecomputedObject(obj)
+
+    def slotDeletedObject(self, obj):
+        name = obj.Document.Name
+        key = (name, obj.Name)
+        _SURF.pop(key, None)
+        _OPEN_DONE.pop(key, None)
+        _edge_colors.pop(key, None)
+        self._reset_edges(obj.Document)
+
+    def _reset_edges(self, doc):
+        self._surfaces.pop(doc.Name, None)
+        self._edge_dirty.pop(doc.Name, None)
+        self.slotRecomputedDocument(doc)
+
+    slotFinishRestoreDocument = _reset_edges
+    slotUndoDocument = _reset_edges
+    slotRedoDocument = _reset_edges
+
     def slotDeletedDocument(self, doc):
-        self._edge_docs.pop(doc.Name, None)
+        name = doc.Name
+        self._edge_docs.pop(name, None)
+        self._edge_dirty.pop(name, None)
+        self._surfaces.pop(name, None)
+        for cache in (_SURF, _OPEN_DONE, _edge_colors):
+            for key in [key for key in cache if key[0] == name]:
+                cache.pop(key, None)
 
     def _refresh_edges(self):
         pending, self._edge_docs = self._edge_docs, {}
-        for doc in pending.values():
-            _safe_open_edges(doc)
+        for name, doc in pending.items():
+            surfaces = self._surfaces.get(name)
+            dirty = self._edge_dirty.pop(name, set())
+            try:
+                if getattr(doc, "Recomputing", False) or getattr(doc, "Restoring", False) \
+                        or (getattr(App, "isRestoring", None) and App.isRestoring()):
+                    self._edge_docs[name] = doc
+                    if dirty:
+                        self._edge_dirty[name] = dirty
+                    continue
+                objects = None
+                if surfaces is None:
+                    surfaces = set()
+                else:
+                    # LineColor is a view-provider property and can change without an App event.
+                    objects = [obj for key in surfaces | dirty if (obj := doc.getObject(key)) is not None]
+                apply_open_edges(doc, objects, surfaces)
+                self._surfaces[name] = surfaces
+            except Exception as error:
+                self._surfaces.pop(name, None)
+                App.Console.PrintLog("FreeCAD: open edges: %s\n" % error)
+        if self._edge_docs and not self._edge_timer.isActive():
+            self._edge_timer.start(50)
 
     def slotStartSaveDocument(self, doc, filename):
         unmark(doc)
@@ -1406,7 +1472,7 @@ class _Watch:
 
     def slotFinishSaveDocument(self, doc, filename):
         QtCore.QTimer.singleShot(0, _safe_through)
-        self.slotRecomputedDocument(doc)
+        self._reset_edges(doc)
         try:
             from . import tessave          # Image Quality > Save tessellation with part document
             tessave.after_save(doc, filename or doc.FileName)

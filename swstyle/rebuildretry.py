@@ -143,7 +143,7 @@ def retry(doc):
         _busy.discard(doc.Name)
 
 
-def _remember(doc):
+def _remember(objects):
     """The fillets', chamfers' and drafts' picks by geometry, where they were when picked: the first
     good rebuild after the file opened or the picks changed. Not on every rebuild: with an earlier
     feature suppressed a fillet can still build, on other edges of the same names."""
@@ -152,9 +152,15 @@ def _remember(doc):
     except Exception:
         return
     new = []
-    for o in doc.Objects:
+    linked = []
+    for o in objects:
         try:
-            if "Invalid" in o.State or not o.isDerivedFrom("PartDesign::DressUp"):
+            state = o.State
+            if "Invalid" in state:
+                continue
+            if not o.isDerivedFrom("PartDesign::DressUp"):
+                if "Error" not in state:
+                    linked.append(o)
                 continue
             had = picksgeo.remembered(o)
             if had and [sub for sub, _sig in had] == list(o.Base[1]):
@@ -168,10 +174,8 @@ def _remember(doc):
         except Exception as _fw_err:
             _fw_log("rebuildretry.py:168", _fw_err)
     try:                       # any feature's face/edge picks (Wrap, Split Line, Variable Fillet ...)
-        fresh = [o for o in doc.Objects if "Invalid" not in o.State and "Error" not in o.State
-                 and not o.isDerivedFrom("PartDesign::DressUp")]
-        if fresh:
-            picksgeo.remember_links(fresh)
+        if linked:
+            picksgeo.remember_links(linked)
     except Exception as _fw_err:
         _fw_log("rebuildretry.py:175", _fw_err)
 
@@ -290,7 +294,67 @@ def carry_on(doc):
 
 
 class _Watch:
+    def __init__(self):
+        self._reference_candidates = {}
+        self._new_objects = {}
+
+    def slotCreatedObject(self, obj):
+        name = obj.Document.Name
+        if name in self._reference_candidates:
+            self._new_objects.setdefault(name, set()).add(obj.Name)
+
+    def slotChangedObject(self, obj, prop):
+        # An assigned dynamic LinkSub property can make an existing object a candidate.
+        if prop in ("Shape", "_ElementMapVersion", "Placement", "Label", "Visibility"):
+            return
+        candidates = self._reference_candidates.get(obj.Document.Name)
+        if candidates is None or obj.Name in candidates:
+            return
+        from . import picksgeo
+        try:
+            if prop not in picksgeo.SKIP and obj.getTypeIdOfProperty(prop) in picksgeo.LINK_TYPES:
+                candidates.add(obj.Name)
+        except Exception:
+            self._reset_reference_candidates(obj.Document)
+
+    def _reset_reference_candidates(self, doc):
+        self._reference_candidates.pop(doc.Name, None)
+        self._new_objects.pop(doc.Name, None)
+
+    slotFinishRestoreDocument = _reset_reference_candidates
+    slotUndoDocument = _reset_reference_candidates
+    slotRedoDocument = _reset_reference_candidates
+
+    def slotDeletedObject(self, obj):
+        name, key = obj.Document.Name, obj.Name
+        if name in self._reference_candidates:
+            self._reference_candidates[name].discard(key)
+        if name in self._new_objects:
+            self._new_objects[name].discard(key)
+        from . import picksgeo
+        picksgeo._good.pop((name, key), None)
+        picksgeo._links_good.pop((name, key), None)
+
+    def _reference_objects(self, doc):
+        from . import picksgeo
+        name = doc.Name
+        candidates = self._reference_candidates.get(name)
+        if candidates is None:
+            candidates = set()
+            unchecked = doc.Objects
+        else:
+            unchecked = (doc.getObject(key) for key in self._new_objects.get(name, ()))
+        for obj in unchecked:
+            if obj is not None and (obj.isDerivedFrom("PartDesign::DressUp") or picksgeo._link_props(obj)):
+                candidates.add(obj.Name)
+        self._new_objects.pop(name, None)
+        self._reference_candidates[name] = candidates
+        # A linked shape can change its topology while the referencing feature's properties
+        # stay the same. Refresh all actual candidates, including those across documents.
+        return [obj for key in candidates if (obj := doc.getObject(key)) is not None]
+
     def slotDeletedDocument(self, doc):
+        self._reset_reference_candidates(doc)
         try:
             from . import picksgeo          # a document opened later under the same name starts clean
             for k in [k for k in picksgeo._good if k[0] == doc.Name]:
@@ -311,7 +375,12 @@ class _Watch:
         if doc.Name in _busy:
             return
         failed = _failures(doc)
-        _remember(doc)
+        try:
+            objects = self._reference_objects(doc)
+        except Exception:
+            self._reset_reference_candidates(doc)
+            objects = doc.Objects
+        _remember(objects)
         later = _later if failed and _stuck.get(doc.Name) != _sign(failed) else _carry_later
         if later is _carry_later and not _failed_bodies(doc):
             return

@@ -159,6 +159,8 @@ def repick(saved):
 
 _links_good = {}     # (document, feature) -> {property: [(object name, sub, signature)]}
 SKIP = ("AttachmentSupport", "Support", "ExpressionEngine", "Profile", "ReferenceAxis", "Spine")
+LINK_TYPES = ("App::PropertyLinkSub", "App::PropertyLinkSubList", "App::PropertyLinkSubGlobal",
+              "App::PropertyLinkSubListGlobal")
 
 
 def _link_props(obj):
@@ -170,8 +172,7 @@ def _link_props(obj):
             t = obj.getTypeIdOfProperty(p)
         except Exception:
             continue
-        if t in ("App::PropertyLinkSub", "App::PropertyLinkSubList", "App::PropertyLinkSubGlobal",
-                 "App::PropertyLinkSubListGlobal"):
+        if t in LINK_TYPES:
             out.append((p, t))
     return out
 
