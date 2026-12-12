@@ -13,6 +13,7 @@ _ROOT, _DRAWN = iconpacks.roots(_pack)
 _FAMILY_ROOT = iconpacks.roots(iconpacks.V3)[0] if _pack == iconpacks.RECOLORED else _ROOT
 _installed_paths = set()
 _cache = {}
+_family_files = {}  # positive pack artwork, independent of the live Qt style
 _generation = 0
 
 
@@ -146,6 +147,13 @@ def family(name, large=False):
     key = (name + ("|dark|large" if large else "|dark")) if dark else name
     icon = _cache.get(key)
     if icon is None:
+        asset = _family_files.get(key)
+        if asset is not None:
+            icon, authored = asset
+            if authored:
+                _authored.add(icon.cacheKey())
+            _cache[key] = icon
+            return icon
         icon = QtGui.QIcon()
         folder = _FAMILY_ROOT / "png" / name
         own = dark_folder(name) if dark else None
@@ -161,6 +169,7 @@ def family(name, large=False):
                 icon.addFile(str(item), QtCore.QSize(size, size))
             if not icon.isNull():
                 _authored.add(icon.cacheKey())
+                _remember_family_file(key, icon, authored=True)
                 _cache[key] = icon
                 return icon
         if folder.is_dir():
@@ -180,8 +189,16 @@ def family(name, large=False):
                     icon.addFile(str(item), QtCore.QSize(size, size))
         if icon.isNull():
             icon = _family_fallback(name)
+        else:
+            _remember_family_file(key, icon)
         _cache[key] = icon
     return icon
+
+
+def _remember_family_file(key, icon, authored=False):
+    if len(_family_files) >= 4096:
+        _family_files.clear()
+    _family_files[key] = (icon, authored)
 
 
 # drawnfam-1119: a family the pack lacks falls back to a pack family of the same picture, then to FreeWorks'
@@ -1159,6 +1176,7 @@ def switch_pack(pack):
     _ROOT, _DRAWN = iconpacks.roots(pack)
     _FAMILY_ROOT = iconpacks.roots(iconpacks.V3)[0] if pack == iconpacks.RECOLORED else _ROOT
     _fwv2_map.clear()
+    _family_files.clear()
     _dark_names["queue"] = None
     if _dark_names.get("timer") is not None:
         _dark_names["timer"].stop()
