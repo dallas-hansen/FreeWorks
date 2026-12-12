@@ -1373,8 +1373,24 @@ def _safe_through(tick=False):
 
 
 class _Watch:
+    def __init__(self):
+        self._edge_docs = {}
+        self._edge_timer = QtCore.QTimer()
+        self._edge_timer.setSingleShot(True)
+        self._edge_timer.timeout.connect(self._refresh_edges)
+
     def slotRecomputedDocument(self, doc):
-        QtCore.QTimer.singleShot(0, lambda d=doc: _safe_open_edges(d))
+        self._edge_docs[doc.Name] = doc
+        if not self._edge_timer.isActive():
+            self._edge_timer.start(0)
+
+    def slotDeletedDocument(self, doc):
+        self._edge_docs.pop(doc.Name, None)
+
+    def _refresh_edges(self):
+        pending, self._edge_docs = self._edge_docs, {}
+        for doc in pending.values():
+            _safe_open_edges(doc)
 
     def slotStartSaveDocument(self, doc, filename):
         unmark(doc)
@@ -1389,7 +1405,8 @@ class _Watch:
             App.Console.PrintLog("FreeCAD: mass properties on save: %s\n" % error)
 
     def slotFinishSaveDocument(self, doc, filename):
-        QtCore.QTimer.singleShot(0, lambda d=doc: (_safe_through(), _safe_open_edges(d)))
+        QtCore.QTimer.singleShot(0, _safe_through)
+        self.slotRecomputedDocument(doc)
         try:
             from . import tessave          # Image Quality > Save tessellation with part document
             tessave.after_save(doc, filename or doc.FileName)
