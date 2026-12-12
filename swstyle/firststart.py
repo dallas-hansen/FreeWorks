@@ -18,6 +18,7 @@ HOOKED = "swFreeWorksTheme"
 # FreeCAD's button text (in English, or the translation) -> the FreeWorks theme
 BUTTONS = (("FreeCAD Light", "Light"), ("FreeCAD Dark", "Dark"))
 _timer = None
+_fallback = None
 
 
 def _translated(text):
@@ -107,13 +108,18 @@ def _theme_row_event(widget, _event):
 
 def install():
     """Update the Start page when its theme row appears or changes."""
-    global _timer
+    global _timer, _fallback
     if _timer is not None:
         return
     from . import pmevents
     _timer = QtCore.QTimer(Gui.getMainWindow())
     _timer.setSingleShot(True)
     _timer.timeout.connect(_scan)
+    # Some FreeCAD builds do not deliver application filters during startup.
+    # Keep a slower discovery pass for a theme row whose events were missed.
+    _fallback = QtCore.QTimer(Gui.getMainWindow())
+    _fallback.timeout.connect(_schedule_scan)
+    _fallback.start(2800)
     pmevents.hook("firststart-theme", (QtCore.QEvent.Show, QtCore.QEvent.LanguageChange,
                                       QtCore.QEvent.ChildAdded), _theme_row_event)
     style.signals.theme_changed.connect(_schedule_scan)
