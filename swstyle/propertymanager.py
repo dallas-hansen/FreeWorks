@@ -1842,7 +1842,7 @@ class Header(QtWidgets.QWidget):
             self._error_lines()
             title, icon = _title(self.view)
             _current_title = (id(self.view), title)
-            self._sync(title, icon, control)
+            self._sync(title, icon, control, structural or changed)
             self._last_control = control
             self._has_synced = True
         finally:
@@ -1871,7 +1871,7 @@ class Header(QtWidgets.QWidget):
         except Exception as _fw_err:
             _fw_log("propertymanager.py:1270", _fw_err)
 
-    def _sync(self, title, icon, control):
+    def _sync(self, title, icon, control, structural):
         if self.title.text() != title:
             self.title.setText(title)
         has_icon = not icon.isNull()
@@ -1906,6 +1906,10 @@ class Header(QtWidgets.QWidget):
                 mine.setEnabled(enabled)
             except RuntimeError as _fw_err:
                 _fw_log("propertymanager.py:1299", _fw_err)
+        # On steady-state syncs one wrapper scan covers the panel. On a page change the
+        # dressers can delete layout items as they run, so keep the per-dresser checks.
+        if not structural:
+            pmfields.purge_stale(self.view)
         # each dressing in its own try: one failure (a stale wrapper, a panel we do not know)
         # must not leave the rest of the panel native
         def _boxes(view):
@@ -1925,7 +1929,8 @@ class Header(QtWidgets.QWidget):
                             ("layout", pmlayout.install), ("undo", pmundo.install),
                             ("no box header", _no_box_header), ("narrow", _narrow_rows)):
             try:
-                pmfields.purge_stale(self.view)     # a dressing before may have left one
+                if structural:
+                    pmfields.purge_stale(self.view)
                 try:
                     dress(self.view)
                 except (AttributeError, TypeError) as stale:
