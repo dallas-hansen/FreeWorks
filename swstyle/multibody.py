@@ -1253,6 +1253,8 @@ def _redraw_faces(vobj):
 
 def apply_hidden(body, hidden):
     """Draws the Body without the solids at the indices in hidden (they stay in the model)."""
+    if not hidden and not _look.orig:
+        return      # no scene nodes have been changed, so there is nothing to restore
     tip = _shown_feature(body)
     if tip is None or not App.GuiUp:
         return
@@ -1974,11 +1976,17 @@ def sync(doc):
 
 
 def draw(doc):
-    for body in bodies(doc):
+    body_list = bodies(doc)
+    if not body_list:
+        return
+    by_body = {}
+    for row in rows(doc):
+        by_body.setdefault(row.Body, []).append(row)
+    for body in body_list:
         hidden = []
         colours = {}
-        for r in rows(doc):
-            if r.Body != body.Name or r.ViewObject is None or not r.ViewObject.ShowInTree:
+        for r in by_body.get(body.Name, ()):
+            if r.ViewObject is None or not r.ViewObject.ShowInTree:
                 continue
             if not r.ViewObject.Visibility:
                 hidden.append(r.Index)

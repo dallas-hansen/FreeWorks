@@ -181,6 +181,31 @@ def quantity_editor():
         App.closeDocument(doc.Name)
 
 
+def solid_body_visibility():
+    from swstyle import multibody
+
+    doc = App.newDocument("FWRegressionSolidVisibility")
+    try:
+        body = doc.addObject("PartDesign::Body", "Body")
+        tip = body.newObject("PartDesign::Feature", "TwoSolids")
+        tip.Shape = Part.makeCompound([Part.makeBox(10, 10, 10),
+                                       Part.makeBox(10, 10, 10, App.Vector(20, 0, 0))])
+        body.Tip = tip
+        doc.recompute()
+        Gui.activeDocument().activeView().fitAll()
+        settle(350)
+        before = multibody._face_triangles(tip.ViewObject)
+        assert before and any(before)
+        multibody.apply_hidden(body, [])
+        assert multibody._face_triangles(tip.ViewObject) == before
+        multibody.apply_hidden(body, [1])
+        assert multibody._face_triangles(tip.ViewObject) != before
+        multibody.apply_hidden(body, [])
+        assert multibody._face_triangles(tip.ViewObject) == before
+    finally:
+        App.closeDocument(doc.Name)
+
+
 def transformed_features(doc):
     from swstyle import patterns, simplefeature
 
@@ -319,6 +344,7 @@ def main():
             App.closeDocument(reopened.Name)
             reopened = None
         quantity_editor()
+        solid_body_visibility()
         return {"pad": True, "pocket": True, "revolve": True, "arc": True,
                 "fillet": True, "chamfer": True, "hole": True,
                 "sketch_reopen": True, "constraints": True, "undo_redo": True,
@@ -326,7 +352,7 @@ def main():
                 "constraint_modification_removal": True, "geometry_deletion": True,
                 "linear_pattern": True, "circular_pattern": True, "mirror": True,
                 "incremental_reference_and_edges": True, "tree_selection_and_expansion": True,
-                "pad_quantity_edit_accept_cancel": True}
+                "pad_quantity_edit_accept_cancel": True, "solid_body_hide_restore": True}
     finally:
         for name in (plate_name, other.Name if other else None, reopened.Name if reopened else None):
             if name and name in App.listDocuments():
