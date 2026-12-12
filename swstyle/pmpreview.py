@@ -138,7 +138,7 @@ class Preview(QtCore.QObject):
             return
         try:
             shape = feature.Shape
-            key = (feature.Name, kind, shape.hashCode(), len(shape.Faces),     # not Volume: a mass sum every 250 ms
+            key = (feature.Name, kind, shape.hashCode(), shape.countElement("Face"),
                    id(Gui.ActiveDocument.ActiveView))
         except Exception:
             self.clear()

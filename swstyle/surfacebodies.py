@@ -69,7 +69,9 @@ def is_surface_body(obj):
         if "Invalid" in obj.State and (obj.Shape.isNull()):
             return False
         shape = getattr(obj, "Shape", None)
-        if shape is None or shape.isNull() or not shape.Faces or shape.Solids:
+        if shape is None or shape.isNull() or shape.ShapeType == "Solid":
+            return False
+        if shape.countElement("Solid") or not shape.countElement("Face"):
             return False
         body = obj.getParentGeoFeatureGroup() if hasattr(obj, "getParentGeoFeatureGroup") else None
         if body is not None and body.TypeId == "PartDesign::Body" and obj in getattr(body, "Group", []):
