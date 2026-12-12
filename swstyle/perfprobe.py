@@ -60,10 +60,14 @@ def _poll():
     _start()
 
 
-def _start():
+def _start(*, profile=True, events=True):
+    """Start a capture. Disable profiling and event counting for latency-only runs."""
+    if "prof" in _state or _bench:
+        return
     app = QtWidgets.QApplication.instance()
-    counter = _Counter()
-    app.installEventFilter(counter)
+    counter = _Counter() if events else None
+    if counter is not None:
+        app.installEventFilter(counter)
     gaps = []
     last = [time.perf_counter()]
     tick = QtCore.QTimer()
@@ -75,49 +79,56 @@ def _start():
         gaps.append((now - last[0]) * 1000.0)
         last[0] = now
     tick.timeout.connect(on_tick)
-    prof = cProfile.Profile()
-    _state.update(prof=prof, counter=counter, tick=tick, gaps=gaps, t0=time.perf_counter())
+    prof = cProfile.Profile() if profile else None
+    _state.update(prof=prof, counter=counter, tick=tick, gaps=gaps,
+                  t0=time.perf_counter(), cpu0=time.process_time())
     App.Console.PrintMessage("FreeCAD perfprobe: capture started (%.0f s)\n" % SECONDS)
     tick.start()
-    prof.enable()
+    if prof is not None:
+        prof.enable()
     QtCore.QTimer.singleShot(int(SECONDS * 1000), _stop)
 
 
 def _stop():
     prof = _state["prof"]
-    prof.disable()
-    _state["tick"].stop()
-    app = QtWidgets.QApplication.instance()
-    app.removeEventFilter(_state["counter"])
+    if prof is not None:
+        prof.disable()
+    cpu = time.process_time() - _state["cpu0"]
     wall = time.perf_counter() - _state["t0"]
+    _state["tick"].stop()
+    counter = _state["counter"]
+    if counter is not None:
+        QtWidgets.QApplication.instance().removeEventFilter(counter)
     gaps = sorted(_state["gaps"])
     out = io.StringIO()
     out.write("FreeCAD perfprobe  %s  wall %.1f s\n\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), wall))
+    out.write("Process CPU: %.2f CPU s (%.1f%% of one core)\n" % (cpu, 100 * cpu / wall))
     if gaps:
         n = len(gaps)
-        over = [g for g in gaps if g > 33]
+
+        def percentile(fraction):
+            return gaps[max(0, math.ceil(n * fraction) - 1)]
+
         out.write("event loop, %d ms timer: %d ticks (ideal %d)\n" % (TICK_MS, n, int(wall * 1000 / TICK_MS)))
-        out.write("  median %.1f ms  p90 %.1f  p99 %.1f  max %.1f\n" % (
-            gaps[n // 2], gaps[int(n * .9)], gaps[min(n - 1, int(n * .99))], gaps[-1]))
-        out.write("  stalls >33 ms: %d (%.0f ms total)   >100 ms: %d\n\n" % (
-            len(over), sum(over), sum(1 for g in gaps if g > 100)))
-    names = {}
-    for k in dir(QtCore.QEvent.Type):
-        try:
-            names[int(getattr(QtCore.QEvent.Type, k))] = k
-        except Exception:
-            pass
-    counts = sorted(_state["counter"].counts.items(), key=lambda kv: -kv[1])[:15]
-    out.write("events by type (per second):\n")
-    for t, c in counts:
-        out.write("  %-28s %7.0f\n" % (names.get(t, str(t)), c / wall))
-    st = pstats.Stats(prof, stream=out)
-    total = sum(v[2] for v in st.stats.values())     # tottime of every function = Python time on this thread
-    out.write("\nPython time on the main thread: %.2f s of %.1f s (%.0f%%)\n" % (total, wall, 100 * total / wall))
-    out.write("\n--- by own time ---\n")
-    st.sort_stats("tottime").print_stats(35)
-    out.write("\n--- by cumulative time ---\n")
-    st.sort_stats("cumulative").print_stats(45)
+        out.write("  median %.1f ms  p90 %.1f  p95 %.1f  p99 %.1f  max %.1f\n" % (
+            percentile(.50), percentile(.90), percentile(.95), percentile(.99), gaps[-1]))
+        out.write("  stalls >16.7 ms: %d   >33.3 ms: %d   >100 ms: %d\n\n" %
+                  tuple(sum(gap > limit for gap in gaps) for limit in (16.7, 33.3, 100)))
+    if counter is not None:
+        names = {int(event): event.name for event in QtCore.QEvent.Type}
+        counts = sorted(counter.counts.items(), key=lambda kv: -kv[1])[:15]
+        out.write("events by type (per second):\n")
+        for t, c in counts:
+            out.write("  %-28s %7.0f\n" % (names.get(t, str(t)), c / wall))
+    if prof is not None:
+        st = pstats.Stats(prof, stream=out)
+        total = sum(v[2] for v in st.stats.values())
+        out.write("\nProfiled call time on the GUI thread: %.2f s of %.1f s (%.0f%%)\n" %
+                  (total, wall, 100 * total / wall))
+        out.write("\n--- by own time ---\n")
+        st.sort_stats("tottime").print_stats(35)
+        out.write("\n--- by cumulative time ---\n")
+        st.sort_stats("cumulative").print_stats(45)
     path = os.path.join(BASE, "profile-%s.txt" % time.strftime("%H%M%S"))
     with open(path, "w") as f:
         f.write(out.getvalue())
