@@ -1041,6 +1041,10 @@ class _MemoObserver:
 
     def slotRecomputedDocument(self, doc):
         _memo_forget_all()
+        for ref in _MEMO_MODELS:
+            model = ref()
+            if model is not None:
+                model._fw_recomputed(doc)
 
     def slotChangedDocument(self, doc, prop):
         _memo_forget_all()
@@ -1058,10 +1062,8 @@ class _MemoObserver:
         _memo_forget_all()
 
 
-# fh268 (PERF-1127): FreeCAD lets the event loop run while a document rebuilds or opens, so the FeatureManager tree
-# was painted again and again (every visible row, each time a feature finished) while the rows were still changing.
-# SolidWorks' tree stays as it is until the rebuild is done. The tree's viewport is held (Qt keeps showing what it
-# showed) from the start of a rebuild or open until no document is rebuilding or opening, then painted once.
+# During restore the source tree is structurally incomplete. During recompute it can
+# stay live: the proxy batches source row notifications until the document settles.
 _TREES = []          # weak references to the FeatureTree widgets
 _HELD = []           # the viewports held now
 _HOLD_TIMER = []
@@ -1116,14 +1118,12 @@ def _release_when_done():
 
 
 class _HoldObserver:
-    def slotBeforeRecomputeDocument(self, doc):
-        _hold_trees()
-
     def slotStartRestoreDocument(self, doc):
         _hold_trees()
 
     def slotRecomputedDocument(self, doc):
-        QtCore.QTimer.singleShot(0, _release_when_done)
+        if _HELD:
+            QtCore.QTimer.singleShot(0, _release_when_done)
 
     def slotFinishRestoreDocument(self, doc):
         QtCore.QTimer.singleShot(0, _release_when_done)
@@ -1209,6 +1209,9 @@ class Model(QtCore.QAbstractItemModel):
         self.timer.setSingleShot(True)
         self.timer.setInterval(SOON)
         self.timer.timeout.connect(self.rebuild)
+        self._data_timer = QtCore.QTimer(self)
+        self._data_timer.setSingleShot(True)
+        self._data_timer.timeout.connect(self._flush_data)
         self.src.rowsInserted.connect(self.soon)
         self.src.rowsRemoved.connect(self.soon)
         self.src.rowsMoved.connect(self.soon)
@@ -1233,6 +1236,7 @@ class Model(QtCore.QAbstractItemModel):
             except Exception as _fw_err:
                 _fw_log("fmtree.py:695", _fw_err)
         self.timer.stop()
+        self._data_timer.stop()
 
     def soon(self, *args):
         self.timer.start()
@@ -1240,6 +1244,10 @@ class Model(QtCore.QAbstractItemModel):
     # ------------------------------------------------------------------ building
     def rebuild(self):
         self.timer.stop()
+        self._data_timer.stop()
+        self._dirty = {}
+        self._refresh_view = False
+        self._had_failures = False
         self.beginResetModel()
         self._fw_forget()
         self.ids = {}
@@ -1256,6 +1264,8 @@ class Model(QtCore.QAbstractItemModel):
             self.ids = {}
         finally:
             _LABEL_INDEX[:] = [None, None]
+        self._linked_rows = any(node.link or "Link" in getattr(node.obj, "TypeId", "")
+                                for node in self.ids.values())
         self.endResetModel()
         self.rebuilt.emit()
 
@@ -2094,12 +2104,21 @@ class Model(QtCore.QAbstractItemModel):
         else:
             self._fw_forget()
 
+    def _fw_recomputed(self, doc):
+        if self.doc is None or not alive(self) or not self.parent().isVisible():
+            return
+        if doc == self.doc:
+            # A failed feature can change the presentation of dependents that FreeCAD
+            # skips entirely. Refresh them on failure and on the rebuild that clears it.
+            failed = _any_failed_now(doc)
+            self._refresh_view |= failed or self._had_failures
+            self._had_failures = failed
+        elif self._linked_rows:
+            self._refresh_view = True
+        if self._refresh_view and not self._data_timer.isActive():
+            self._data_timer.start(0)
+
     def _data(self, first, last, roles=()):
-        if first.column() == 0 and self.__dict__.get("_fw_memo"):
-            _parent = first.parent()      # FreeCAD changed these rows: their kept answers are old
-            for _row in range(first.row(), last.row() + 1):
-                for _node in self.by_id.get(self.src.index(_row, 0, _parent).internalId(), ()):
-                    self._fw_forget_node(_node)
         # FreeCAD's tree sends a change for every row it touches, thousands of times in a big
         # recompute or a batch of inserts; the rows are gathered and repainted once when events
         # run again (each row and its parents once), not once per change (profile 11-12: 15k calls)
@@ -2109,8 +2128,11 @@ class Model(QtCore.QAbstractItemModel):
         dirty = self.__dict__.setdefault("_dirty", {})
         for row in range(first.row(), last.row() + 1):
             key = self.src.index(row, 0, parent).internalId()
-            if key not in self.by_id:
+            nodes = self.by_id.get(key)
+            if not nodes:
                 continue
+            for node in nodes:
+                self._fw_forget_node(node)
             if key not in dirty:
                 dirty[key] = set(roles) if roles else None      # None: every role
             elif dirty[key] is not None:
@@ -2118,13 +2140,20 @@ class Model(QtCore.QAbstractItemModel):
                     dirty[key].update(roles)
                 else:
                     dirty[key] = None
-        if dirty and not self.__dict__.get("_flush_due"):
-            self._flush_due = True
-            QtCore.QTimer.singleShot(0, self._flush_data)
+        if dirty and not self._data_timer.isActive():
+            self._data_timer.start(0)
 
     def _flush_data(self):
-        self._flush_due = False
+        if _busy_docs():
+            # FreeCAD can process Qt events before the source finishes emitting row changes.
+            self._data_timer.start(25)
+            return
         dirty, self._dirty = self.__dict__.get("_dirty", {}), {}
+        if self._refresh_view:
+            self._refresh_view = False
+            view = self.parent()
+            if isinstance(view, QtWidgets.QTreeView):
+                view.viewport().update()
         ups = set()
         try:
             for key, roles in dirty.items():
@@ -2331,7 +2360,7 @@ class FeatureTree(QtWidgets.QTreeView):
         self.shell = shell
         self.tree = tree
         self.fm = Model(tree, self)
-        _hold_watch(self)           # fh268: held, not painted again and again, while a rebuild runs
+        _hold_watch(self)           # avoid painting a partially restored native tree
         self.setModel(self.fm)
         self.setHeaderHidden(True)
         self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
