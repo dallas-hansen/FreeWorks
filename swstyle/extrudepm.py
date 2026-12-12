@@ -833,6 +833,18 @@ class Arrows(QtCore.QObject):
         except Exception as _fw_err:
             _fw_log("extrudepm.py:callouts", _fw_err)
         owner.destroyed.connect(self.stop)
+        # Sibling dressers create Merge Result and Thin Feature on the opening pass.
+        # Both callbacks are cancelled with this field's controller.
+        for delay in (0, 400):
+            timer = QtCore.QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda owner=owner: self._arrange(owner))
+            timer.start(delay)
+
+    def _arrange(self, owner):
+        if (_alive(owner) and owner.isVisible() and _alive(self.view)
+                and self.view.findChild(QtWidgets.QAbstractSpinBox, "lengthEdit") is owner):
+            arrange(self.view)
 
     def tidy(self):
         for r in self.rows:
@@ -844,6 +856,8 @@ class Arrows(QtCore.QObject):
             _hide_native_extras(self.view)
 
     def stop(self, *args):
+        if self in _arrows:
+            _arrows.remove(self)
         try:
             self.tidy_timer.stop()
         except Exception as _fw_err:
@@ -999,6 +1013,3 @@ def install(view):
         linkthick.install(view, feat)
     except Exception as _fw_err:
         _fw_log("extrudepm.py:linkthick", _fw_err)
-    # Merge result and Thin Feature come from other modules on the same refresh: after them
-    QtCore.QTimer.singleShot(0, lambda: arrange(view))
-    QtCore.QTimer.singleShot(400, lambda: arrange(view))

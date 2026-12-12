@@ -552,7 +552,7 @@ def _follow_page(view):
     try:
         header = _header(view)
         if header is not None and _place_header(view, header):
-            header.sync()
+            header._soon()
     except Exception as _fw_err:
         _fw_log("propertymanager.py:follow page", _fw_err)
 
@@ -1727,9 +1727,14 @@ class Header(QtWidgets.QWidget):
         self.timer.setInterval(300)
         self.timer.timeout.connect(self.sync)
         self.timer.start()
+        self._pending_sync = QtCore.QTimer(self)
+        self._pending_sync.setSingleShot(True)
+        self._pending_sync.timeout.connect(self._sync_now)
+        self._syncing = False
+        self._last_control = None
+        self._has_synced = False
         # pkg97: a page that opens or closes is dressed at once, not at the next tick: the
         # TaskPanel gets the page's boxes as children, and the view says so (taskUpdate)
-        self._soon_pending = False
         try:
             view.taskUpdate.connect(self._soon)
         except Exception as _fw_err:
@@ -1759,18 +1764,14 @@ class Header(QtWidgets.QWidget):
 
     def _soon(self, *args):
         """One sync as soon as the event loop is free (the page is complete by then)."""
-        if self._soon_pending:
-            return
-        self._soon_pending = True
-        QtCore.QTimer.singleShot(0, self._sync_now)
+        if not self._syncing and not self._pending_sync.isActive():
+            self._pending_sync.start(0)
 
     def _sync_now(self):
-        self._soon_pending = False
         try:
-            self.sync()
+            self.sync(structural=True)
         except RuntimeError as _fw_err:
             _fw_log("propertymanager.py:1221", _fw_err)
-        self.timer.start()      # the next tick counts from here
 
     def _tool(self, family, tip, tint=None):
         button = QtWidgets.QToolButton(self)
@@ -1821,17 +1822,32 @@ class Header(QtWidgets.QWidget):
         except Exception as _fw_err:
             _fw_log("propertymanager.py:error_lines", _fw_err)
 
-    def sync(self):
-        """Mirror the native button box: which buttons exist, enabled, visible."""
+    def sync(self, structural=False):
+        """Mirror the native controls and dress the current task page."""
         global _current_title
-        self._retheme()
-        self._error_lines()
-        title, icon = _title(self.view)
-        _current_title = (id(self.view), title)
+        if self._syncing:
+            return
+        self._syncing = True
         try:
-            self._sync(title, icon)
+            control = _edit_control(self.view)
+            changed = not self._has_synced or control is not self._last_control
+            if control is None and not (changed or structural or Gui.Control.activeDialog()):
+                return
+            interval = 300 if control is not None else 1200
+            if self.timer.interval() != interval:
+                self.timer.setInterval(interval)
+            if structural or changed:
+                pmfields.purge_layout_items()
+            self._retheme()
+            self._error_lines()
+            title, icon = _title(self.view)
+            _current_title = (id(self.view), title)
+            self._sync(title, icon, control)
+            self._last_control = control
+            self._has_synced = True
         finally:
             _current_title = None
+            self._syncing = False
 
     def _prompt_follow(self, control):
         """pkg243: a page's status-bar prompt goes with the page. Mirror's "Select a face or plane to
@@ -1855,16 +1871,18 @@ class Header(QtWidgets.QWidget):
         except Exception as _fw_err:
             _fw_log("propertymanager.py:1270", _fw_err)
 
-    def _sync(self, title, icon):
+    def _sync(self, title, icon, control):
         if self.title.text() != title:
             self.title.setText(title)
-        self.icon.setPixmap(icon.pixmap(20, 20) if not icon.isNull() else QtGui.QPixmap())
-        self.icon.setVisible(not icon.isNull())
+        has_icon = not icon.isNull()
+        if not self._has_synced or icon.cacheKey() != self._title_icon_key:
+            self._title_icon_key = icon.cacheKey()
+            self.icon.setPixmap(icon.pixmap(20, 20) if has_icon else QtGui.QPixmap())
+            self.icon.setVisible(has_icon)
         text = pm_comment()
         if self.comment.text() != text:
             self.comment.setText(text)
         self.comment.setVisible(bool(text))
-        control = _edit_control(self.view)
         self._prompt_follow(control)
         box = control.findChild(QtWidgets.QDialogButtonBox) if control is not None else None
         if control is not None:
@@ -1896,9 +1914,6 @@ class Header(QtWidgets.QWidget):
                 _strips(view, title)
                 _tight_groups(view)
                 _fold_memory(view, title)
-        # deadfix050f: drop dead layout-item wrappers once before dressing; the page's new widgets may sit
-        # at their addresses, and layout()/buttons()/itemAt() would hand the dead wrapper back
-        pmfields.purge_layout_items()
         for name, dress in (("group icons", _strip_group_icons), ("wording", _reword),
                             ("boxes", _boxes),
                             ("selection boxes", selectionbox.install), ("fields", pmfields.install),
@@ -2063,7 +2078,16 @@ class Header(QtWidgets.QWidget):
             self.buttons.append((native, mine))
 
     def release(self):
+        self._pending_sync.stop()
         self.timer.stop()
+        try:
+            self.view.taskUpdate.disconnect(self._soon)
+        except (AttributeError, RuntimeError, TypeError, SystemError):
+            pass
+        for widget in [self.view, *self._watched]:
+            if _alive(widget):
+                widget.removeEventFilter(self)
+        self._watched.clear()
         control = _edit_control(self.view)
         if control is not None:
             control.setVisible(True)
@@ -2158,7 +2182,7 @@ def style(dock):
             view.layout().insertWidget(0, header)
     else:
         _place_header(view, header)
-    header.sync()
+    header._soon()
     return True
 
 
