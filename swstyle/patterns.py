@@ -1024,7 +1024,10 @@ def _reach(obj, k, d, seeds, base):
     """Up to reference: how far along d the last instance sits, from the seed's reference point
     (its centroid or the seed vertex picked) to the reference picked (a vertex, edge, face or
     plane), less the offset (or plus, with Reverse offset)."""
-    picks = sf.elements(obj, "Reference%d" % k)
+    try:
+        picks = sf.elements(obj, "Reference%d" % k)
+    except (AttributeError, RuntimeError, ValueError) as error:
+        raise RuntimeError("Reselect the reference geometry for Direction %d. Its saved element is unavailable." % k) from error
     if not picks:
         raise RuntimeError("Select the reference geometry for Direction %d." % k)
     start = None
@@ -1046,10 +1049,12 @@ def _reach(obj, k, d, seeds, base):
         _dist, pairs, _info = shape.distToShape(Part.Vertex(start))
         far = (pairs[0][0] - start).dot(d)
     offset = float(getattr(obj, "Offset%d" % k, 0.0))
-    far = far + offset if getattr(obj, "ReverseOffset%d" % k, False) else far - offset
-    if far <= 1e-7:
+    reach = far + offset if getattr(obj, "ReverseOffset%d" % k, False) else far - offset
+    if reach <= 1e-7:
+        if far > 1e-7:
+            raise RuntimeError("The offset for Direction %d reaches the seed. Reduce or reverse the offset." % k)
         raise RuntimeError("The reference for Direction %d is behind the seed: use Reverse direction." % k)
-    return far
+    return reach
 
 
 def _direction(obj, k, seeds, base):

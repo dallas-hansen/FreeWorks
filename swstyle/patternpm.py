@@ -486,6 +486,7 @@ class _DirectionBox(QtWidgets.QWidget):
         self.list.setObjectName("SWPatternDirection" + n)
         self.list.setFixedHeight(26)
         self.list.installEventFilter(self)
+        self.list.viewport().installEventFilter(self)
         pmboxes.bind(self.list, lambda row, p=panel, k=key: p.remove_item(k, row), lambda p=panel, k=key: p.clear_items(k))
         row.addWidget(self.list)
         if circular and key == "dir2":
@@ -522,6 +523,7 @@ class _DirectionBox(QtWidgets.QWidget):
             self.ref_list.setFixedHeight(26)
             self.ref_list.setToolTip("Pick the vertex, edge or face the last instance reaches")
             self.ref_list.installEventFilter(self)
+            self.ref_list.viewport().installEventFilter(self)
             pmboxes.bind(self.ref_list, lambda row, p=panel, k="upto" + n: p.remove_item(k, row), lambda p=panel, k="upto" + n: p.clear_items(k))
             ref_row.addWidget(self.ref_list)
             self.ref_widget = QtWidgets.QWidget(self)
@@ -568,6 +570,7 @@ class _DirectionBox(QtWidgets.QWidget):
             self.seed_list.setFixedHeight(26)
             self.seed_list.setToolTip("Pick the vertex or edge of the seed the reach is measured from")
             self.seed_list.installEventFilter(self)
+            self.seed_list.viewport().installEventFilter(self)
             pmboxes.bind(self.seed_list, lambda row, p=panel, k="seedref" + n: p.remove_item(k, row), lambda p=panel, k="seedref" + n: p.clear_items(k))
             seed_row.addWidget(self.seed_list)
             self.seed_widget = QtWidgets.QWidget(self)
@@ -624,13 +627,15 @@ class _DirectionBox(QtWidgets.QWidget):
             return False        # a stale PySide wrapper (QLayoutItem etc.) can arrive here
         if event.type() in (QtCore.QEvent.FocusIn, QtCore.QEvent.MouseButtonPress):
             n = self.key[-1]
-            if watched is getattr(self, "ref_list", None):
-                self.panel.active = "upto" + n
-            elif watched is getattr(self, "seed_list", None):
-                self.panel.active = "seedref" + n
-            else:
-                self.panel.active = self.key
-            self.panel._show()
+            active = self.key
+            for widget, key in ((getattr(self, "ref_list", None), "upto" + n),
+                                (getattr(self, "seed_list", None), "seedref" + n)):
+                if widget is not None and (watched is widget or watched is widget.viewport()):
+                    active = key
+                    break
+            if self.panel.active != active:
+                self.panel.active = active
+                self.panel._show()
         return False
 
     def fill(self, d, active):
@@ -730,6 +735,7 @@ class PatternPanel:
         self.opened = False
         self.ok = False
         self.active = "dir1"
+        self._missing_prompt = ""
         self.dirs = self.make_dirs()
         self.boxes = self.make_boxes()
         first = self.boxes["dir1"]
@@ -974,17 +980,57 @@ class PatternPanel:
             point = App.Vector(*pnt)
             QtCore.QTimer.singleShot(0, lambda: self._skip_at(point))
             return
-        QtCore.QTimer.singleShot(0, lambda: self._picked(obj, sub))
+        active = self.active
+        QtCore.QTimer.singleShot(0, lambda: self._picked(obj, sub, active))
 
-    def _picked(self, obj, sub):
-        if self._gone():
-            return              # the page closed before the pick came through
+    def _picked(self, obj, sub, active):
+        if self._gone() or current() is not self or active != self.active:
+            return              # the page or target field changed before the pick came through
         try:
             Gui.Selection.clearSelection()
         except Exception as _fw_err:
             _fw_log("patternpm.py:642", _fw_err)
-        self._add(obj, sub)
+        if active.startswith(("upto", "seedref")):
+            seed = active.startswith("seedref")
+            ref = self._reach_pick(obj, sub, seed)
+            if ref is None:
+                label = "a seed vertex or edge" if seed else "an upstream vertex, edge, face or plane"
+                Gui.getMainWindow().statusBar().showMessage("Select %s for Direction %s." % (label, active[-1]), 4000)
+                return
+            key = "seed_ref" if seed else "upto_ref"
+            direction = self.dirs["dir" + active[-1]]
+            if ref == direction.get(key):
+                return
+            direction[key] = ref
+        else:
+            self._add(obj, sub)
         self.update()
+
+    def _reach_pick(self, obj, sub, seed):
+        """Resolve references on the preview to the same geometry before the pattern."""
+        if obj == self.body:
+            obj = self.body.Tip
+        if obj is None:
+            return None
+        if self.pattern is not None and obj == self.pattern:
+            sub = sf.base_element(obj, sub)
+            obj = obj.BaseFeature
+            if obj is None or sub is None:
+                return None
+        if not sub and not seed and obj.TypeId in ("App::Plane", "PartDesign::Plane"):
+            sub = "Face1"
+        kinds = ("Vertex", "Edge") if seed else ("Vertex", "Edge", "Face")
+        if not sub or not sub.startswith(kinds) or not _usable(self.body, (obj, sub), self.pattern):
+            return None
+        if self.pattern is not None and self.pattern in obj.OutListRecursive:
+            return None
+        try:
+            shape = refplane.shape_of(obj, sub)
+            if shape is None or shape.isNull():
+                return None
+        except (AttributeError, RuntimeError, ValueError):
+            return None
+        return _in_frame(self.body, obj, sub)
 
     def _focus_value(self, key):
         ""
@@ -1090,14 +1136,6 @@ class PatternPanel:
         obj, sub = refplane.resolve(obj, sub or "")
         if self.active == "bodies" and sub and obj.TypeId != "PartDesign::Body":
             self._add_solid(obj, sub)
-            return
-        if self.active in ("upto1", "upto2") and sub:
-            d = self.dirs[self.active.replace("upto", "dir")]
-            d["upto_ref"] = None if d.get("upto_ref") == (obj, sub) else (obj, sub)
-            return
-        if self.active in ("seedref1", "seedref2") and (sub.startswith("Vertex") or sub.startswith("Edge")):
-            d = self.dirs[self.active.replace("seedref", "dir")]
-            d["seed_ref"] = None if d.get("seed_ref") == (obj, sub) else (obj, sub)
             return
         if self.active == "faces" and sub.startswith("Face"):
             feature = mirrorpm.feature_of_face(self.body, obj, sub)
@@ -1226,17 +1264,37 @@ class PatternPanel:
     # --- the box edits
     def set_value(self, key, what, value):
         self.dirs[key][what] = value
-        if what == "upto" and value and self.dirs[key].get("upto_ref") is None:
-            self.active = "upto" + key[-1]
-        elif what == "ref_from" and value and self.dirs[key].get("seed_ref") is None:
-            self.active = "seedref" + key[-1]
+        endpoint, seed = "upto" + key[-1], "seedref" + key[-1]
+        if what == "upto":
+            if value and self.dirs[key].get("upto_ref") is None:
+                self.active = endpoint
+            elif not value and self.active in (endpoint, seed):
+                self.active = key
+        elif what == "ref_from":
+            if value and self.dirs[key].get("seed_ref") is None:
+                self.active = seed
+            elif not value and self.active == seed:
+                self.active = endpoint
         self.update()
 
     def set_use(self, key, on):
         self.dirs[key]["use"] = on
         if on:
             self.active = key
+        elif self.active in (key, "upto" + key[-1], "seedref" + key[-1]):
+            self.active = "features"
         self.update()
+
+    def _show_missing_prompt(self, text=""):
+        try:
+            bar = Gui.getMainWindow().statusBar()
+            if text:
+                bar.showMessage(text, 0)
+            elif self._missing_prompt and bar.currentMessage() == self._missing_prompt:
+                bar.clearMessage()
+        except RuntimeError:
+            pass
+        self._missing_prompt = text
 
     # --- the pattern
     def seeds(self):
@@ -1364,18 +1422,17 @@ class PatternPanel:
             _fw_log("patternpm.py:native skip load", _fw_err)
         missing = self.missing()
         if missing:
-            self._drop()
-            self.doc.recompute()
+            if self.pattern is not None and self.pattern is not getattr(self, "edited", None):
+                self._drop()
+                self.doc.recompute()
             if self._gone():            # closed while it rebuilt (features-420)
                 return
-            self.message.setText("")
-            try:
-                Gui.getMainWindow().statusBar().showMessage(missing, 0)
-            except Exception as _fw_err:
-                _fw_log("patternpm.py:931", _fw_err)
+            self.message.setText(missing)
+            self._show_missing_prompt(missing)
             self.message.setStyleSheet("")
             self.ok = False
         else:
+            self._show_missing_prompt()
             p = self._make()
             try:
                 self._up_to_spacing()
@@ -1570,8 +1627,14 @@ class PatternPanel:
                     if b is not None:
                         b.ViewObject.Visibility = False
                 return
-            extra = p.Shape.cut(b.Shape)
-            g.show([extra] if not extra.isNull() else [])
+            seeds = [patterns._subtractive(f) for f in self.seeds()]
+            after, before = p.Shape, b.Shape
+            changed = []
+            if not seeds or not all(seeds) or self.whole or self.solids:
+                changed.append(after.cut(before))
+            if any(seeds):
+                changed.append(before.cut(after))
+            g.show([shape for shape in changed if not shape.isNull()])
             p.ViewObject.Visibility = False
             b.ViewObject.Visibility = True
         except Exception as _fw_err:
@@ -1580,6 +1643,7 @@ class PatternPanel:
     def _close(self):
         global _current
         _current = None
+        self._show_missing_prompt()
         try:
             self.ghost.remove()
         except Exception as _fw_err:
