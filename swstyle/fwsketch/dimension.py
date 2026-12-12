@@ -994,6 +994,14 @@ class DimensionTool(SketchTool):
                         # a relation glyph drawn on the entity (Equal on a polygon side): SolidWorks
                         # keeps the entity pickable there (PC diag150b V8)
                         pick = under
+        if (pick is None and forced_pick is None and model_pos is not None and self.pixel > 0
+                and not any(getattr(Gui.Selection.getPreselection(), "SubElementNames", ()))):
+            # Native hover can be cleared before the release reaches this filter.
+            # Recover a nearby sketch hit without overriding a native model or label hit.
+            from .. import selfilter
+            under = element_under(self.sketch, p, self.pixel * 4.0)
+            if under is not None and selfilter.allows(self.sketch, under.name):
+                pick = under
         if pick is None:
             pick, new_reference = self.pick_model(p, model_pos)
         self.clear_hover()
