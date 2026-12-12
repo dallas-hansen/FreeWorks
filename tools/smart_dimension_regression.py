@@ -1,4 +1,5 @@
 """Send mouse events through the Sketcher viewport in an isolated FreeCAD GUI."""
+import math
 import time
 
 import FreeCAD as App
@@ -9,7 +10,7 @@ from PySide import QtCore, QtGui, QtWidgets
 from swstyle.fwsketch import dimension, toolbase
 
 
-def main(missing_preselection=False):
+def main(missing_preselection=False, *, geometry="line"):
     result = {}
     cursor = QtGui.QCursor.pos()
     doc = tool = None
@@ -24,12 +25,17 @@ def main(missing_preselection=False):
         sk = doc.addObject('Sketcher::SketchObject','Sketch')
         sk.addGeometry(Part.LineSegment(App.Vector(-20, 0, 0), App.Vector(20, 0, 0)), False)
         sk.addGeometry(Part.Circle(App.Vector(0, 16, 0), App.Vector(0, 0, 1), 5), False)
+        if geometry == "arc":
+            circle = Part.Circle(App.Vector(0, -12, 0), App.Vector(0, 0, 1), 4)
+            sk.addGeometry(Part.ArcOfCircle(circle, 0, math.pi), False)
         doc.recompute()
         gui = Gui.activeDocument()
         gui.activeView().viewTop()
         assert gui.setEdit(sk.Name)
         wait(550)
         gui.activeView().fitAll()
+        if geometry == "arc":
+            gui.activeView().zoomIn()
         wait(500)
         tool = dimension.start_dimension()
         wait(140)
@@ -74,8 +80,14 @@ def main(missing_preselection=False):
             left_click(viewport, pos)
             wait(100)
 
-        click((11, 0), no_preselection=missing_preselection)
+        pick, place, size, expected, sub = {
+            "line": ((11, 0), (10, -5), 38, 38, "Edge1"),
+            "circle": ((5, 16), (10, 15), 12, 6, "Edge2"),
+            "arc": ((0, -8), (8, -12), 5, 5, "Edge3"),
+        }[geometry]
+        click(pick, no_preselection=missing_preselection)
         result['after_pick']=list(tool.events)
+        assert any(event[:2] == ("pick", sub) for event in tool.events), result
         if tool.indexes:
             deadline = time.monotonic() + 2
 
@@ -84,7 +96,7 @@ def main(missing_preselection=False):
                     if widget.isVisible() and widget.objectName()=='SketcherModifyBox':
                         edit=widget.line_edit()
                         if edit is not None:
-                            edit.setText('38 mm')
+                            edit.setText(f'{size} mm')
                             check=widget.check
                             left_click(check, check.rect().center())
                             result['modify_used']=True
@@ -92,17 +104,19 @@ def main(missing_preselection=False):
                 if time.monotonic() < deadline:
                     QtCore.QTimer.singleShot(50, modify)
             QtCore.QTimer.singleShot(80,modify)
-            click((10,-5))
+            click(place)
             result['after_place']=list(tool.events)
             app.sendEvent(viewport, QtGui.QKeyEvent(
                 QtCore.QEvent.KeyPress, QtCore.Qt.Key_Escape, QtCore.Qt.NoModifier
             ))
             wait(100)
         result['constraint_count']=sk.ConstraintCount
-        result['length']=sk.Geometry[0].length()
+        index = int(sub[4:]) - 1
+        measured = sk.Geometry[index].length() if geometry == "line" else sk.Geometry[index].Radius
+        result['length' if geometry == "line" else 'radius'] = measured
         result['placed']=tool.placed
         result['active']=toolbase.active() is tool
-        assert result["constraint_count"] == 1 and abs(result["length"] - 38) < 1e-7, result
+        assert result["constraint_count"] == 1 and abs(measured - expected) < 1e-7, result
         assert result["modify_used"] and not result["active"], result
         return result
     finally:

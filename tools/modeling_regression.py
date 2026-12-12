@@ -11,6 +11,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
+from PySide import QtCore, QtGui, QtWidgets
 
 
 def require_volume(feature, expected):
@@ -104,6 +105,168 @@ def secondary_features(doc):
             require_volume(feature, 2400 - math.pi * 4 * 8)
 
 
+def constraint_mutation(doc):
+    sketch = doc.addObject("Sketcher::SketchObject", "ConstraintMutation")
+    sketch.addGeometry(Part.LineSegment(App.Vector(), App.Vector(10, 0, 0)), False)
+    sketch.addConstraint(Sketcher.Constraint("Horizontal", 0))
+    dimension = sketch.addConstraint(Sketcher.Constraint("Distance", 0, 10.0))
+    doc.recompute()
+    sketch.setDatum(dimension, App.Units.Quantity("18 mm"))
+    doc.recompute()
+    assert math.isclose(sketch.Geometry[0].length(), 18)
+    sketch.delConstraint(dimension)
+    assert sketch.ConstraintCount == 1
+    sketch.delGeometry(0)
+    doc.recompute()
+    assert sketch.GeometryCount == 0 and sketch.ConstraintCount == 0
+
+
+def settle(ms=120):
+    loop = QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+    QtWidgets.QApplication.processEvents()
+
+
+def pad_task_panel(pad):
+    from swstyle import propertymanager
+
+    gui = Gui.activeDocument()
+    doc = pad.Document
+    doc.UndoMode = 1
+    initial = pad.Length.Value
+    for accept, amount in ((False, 9), (True, 12), (True, int(initial))):
+        assert gui.setEdit(pad.Name)
+        # The macro enters edit mode directly, so open the transaction normally started by Edit.
+        doc.openTransaction("Edit Pad")
+        settle(500)
+        task = next(w for w in Gui.getMainWindow().findChildren(QtWidgets.QWidget)
+                    if propertymanager._class(w) == "Gui::TaskView::TaskView")
+        assert propertymanager.style(task)
+        settle(250)
+        box = propertymanager._scope(task).findChild(QtWidgets.QAbstractSpinBox, "lengthEdit")
+        assert box is not None and box.isVisible() and box.property("swstyle_values")
+        edit = box.lineEdit()
+        symbols = box.buttonSymbols()
+        edit.setFocus()
+
+        def key(code, text="", modifiers=QtCore.Qt.NoModifier):
+            for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+                QtWidgets.QApplication.sendEvent(edit, QtGui.QKeyEvent(kind, code, modifiers, text))
+
+        key(QtCore.Qt.Key_A, modifiers=QtCore.Qt.ControlModifier)
+        for digit in str(amount):
+            key(ord(digit), digit)
+        settle(350)
+        key(QtCore.Qt.Key_A, modifiers=QtCore.Qt.ControlModifier)
+        assert edit.selectedText().strip().startswith(str(amount))
+        assert box.buttonSymbols() == symbols
+        header = propertymanager._header(task)
+        role = QtWidgets.QDialogButtonBox.AcceptRole if accept else QtWidgets.QDialogButtonBox.RejectRole
+        button = next(mirror for native, mirror in header.buttons if header.box.buttonRole(native) == role)
+        button.setFocus(QtCore.Qt.MouseFocusReason)
+        button.click()
+        settle(550)
+        assert gui.getInEdit() is None
+        expected = amount if accept else initial
+        assert math.isclose(pad.Length.Value, expected), (accept, amount, pad.Length.Value, expected)
+
+
+def quantity_editor():
+    doc = App.newDocument("FWRegressionQuantity")
+    try:
+        _, pad, _, _ = bracket(doc)
+        pad_task_panel(pad)
+    finally:
+        App.closeDocument(doc.Name)
+
+
+def transformed_features(doc):
+    from swstyle import patterns, simplefeature
+
+    for name, spec, differences in (("Linear", patterns.LINEAR, 3), ("Circular", patterns.CIRCULAR, 4),
+                                     ("Mirror", patterns.MIRROR, 2)):
+        body = doc.addObject("PartDesign::Body", name + "Body")
+        profile = body.newObject("Sketcher::SketchObject", name + "BlankProfile")
+        rectangle(profile, -20, -20, 20, 20)
+        pad = body.newObject("PartDesign::Pad", name + "Blank")
+        pad.Profile = profile
+        pad.Length = 8
+        cut = body.newObject("Sketcher::SketchObject", name + "HoleProfile")
+        cut.Placement.Base = App.Vector(0, 0, 8)
+        cut.addGeometry(Part.Circle(App.Vector(9, 7, 0), App.Vector(0, 0, 1), 1.5), False)
+        pocket = body.newObject("PartDesign::Pocket", name + "Pocket")
+        pocket.Profile = cut
+        pocket.Length = 8
+        doc.recompute()
+        axes = {obj.Role: obj for obj in body.Origin.OriginFeatures}
+        Gui.activeDocument().activeView().setActiveObject("pdbody", body)
+        if name == "Linear":
+            picks = {"Direction1": [(axes["X_Axis"], "")]}
+            values = {"Spacing1": 4, "Count1": differences}
+        elif name == "Circular":
+            picks = {"Axis": [(axes["Z_Axis"], "")]}
+            values = {"Count1": differences}
+        else:
+            picks = {"Plane": [(axes["YZ_Plane"], "")]}
+            values = {"GeometryPattern": True}
+        feature = simplefeature.make(spec, doc, picks, edit=False, Features=[pocket], **values)
+        assert feature is not None
+        doc.recompute()
+        require_volume(feature, 40 * 40 * 8 - differences * math.pi * 1.5**2 * 8)
+
+
+def incremental_updates(doc):
+    from swstyle import optionsextras2, picksgeo, rebuildretry, shell
+
+    watch = optionsextras2.install()["watch"]
+    references = rebuildretry._watch[0]
+    edge = doc.addObject("Part::Feature", "SurfaceCandidate")
+    edge.Shape = Part.makeBox(10, 10, 1)
+    holder = doc.addObject("App::FeaturePython", "DynamicReference")
+    doc.recompute()
+    settle()
+    assert edge.Name not in watch._surfaces[doc.Name]
+    assert holder.Name not in {obj.Name for obj in references._reference_objects(doc)}
+    holder.addProperty("App::PropertyLinkSub", "SelectedFace", "Regression")
+    holder.SelectedFace = (edge, ["Face1"])
+    edge.Shape = Part.makePlane(10, 10)
+    edge.Label = "Renamed Surface"
+    doc.recompute()
+    settle()
+    assert edge.Name in watch._surfaces[doc.Name]
+    key = (doc.Name, holder.Name)
+    before = picksgeo._links_good[key]
+    rebuildretry._remember(doc.Objects)
+    assert picksgeo._links_good[key] == before
+    before_colors = tuple(edge.ViewObject.LineColorArray)
+    optionsextras2.apply_open_edges(doc)
+    assert tuple(edge.ViewObject.LineColorArray) == before_colors
+
+    view = shell.shell().feature_manager.view
+    assert view is not None and view.fm.doc is doc
+    model = view.fm
+    node = next(model._nodes_of(edge))
+    index = model.index_of(node)
+    assert "Renamed Surface" in index.data()
+    view.expand(model.index_of(model.part))
+    view.setCurrentIndex(index)
+    edge.ViewObject.Visibility = False
+    doc.recompute()
+    settle()
+    assert view.currentIndex() == model.index_of(next(model._nodes_of(edge)))
+    assert view.isExpanded(model.index_of(model.part))
+
+    edge.Shape = Part.makeBox(10, 10, 1)
+    doc.recompute()
+    settle()
+    assert edge.Name not in watch._surfaces[doc.Name]
+    doc.removeObject(holder.Name)
+    doc.recompute()
+    settle()
+    assert key not in picksgeo._links_good
+
+
 def main():
     plate = App.newDocument("FWRegressionBracket")
     plate_name = plate.Name
@@ -141,6 +304,9 @@ def main():
         other = App.newDocument("FWRegressionBushing")
         revolved_bushing(other)
         secondary_features(other)
+        constraint_mutation(other)
+        transformed_features(other)
+        incremental_updates(other)
         App.setActiveDocument(plate.Name)
         assert App.ActiveDocument.Name == plate.Name
         with tempfile.TemporaryDirectory(prefix="fw-modeling-") as folder:
@@ -152,10 +318,15 @@ def main():
             require_volume(reopened.BoltHoles, expected)
             App.closeDocument(reopened.Name)
             reopened = None
+        quantity_editor()
         return {"pad": True, "pocket": True, "revolve": True, "arc": True,
                 "fillet": True, "chamfer": True, "hole": True,
                 "sketch_reopen": True, "constraints": True, "undo_redo": True,
-                "document_switch": True, "save_reopen": True}
+                "document_switch": True, "save_reopen": True,
+                "constraint_modification_removal": True, "geometry_deletion": True,
+                "linear_pattern": True, "circular_pattern": True, "mirror": True,
+                "incremental_reference_and_edges": True, "tree_selection_and_expansion": True,
+                "pad_quantity_edit_accept_cancel": True}
     finally:
         for name in (plate_name, other.Name if other else None, reopened.Name if reopened else None):
             if name and name in App.listDocuments():
